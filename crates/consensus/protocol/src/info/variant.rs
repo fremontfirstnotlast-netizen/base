@@ -104,7 +104,9 @@ impl L1BlockInfoTx {
                     // where if present, activates the use of the Prague blob fee schedule. If the hardfork is
                     // not present, and L1 has activated pectra, the Prague blob fee schedule is used
                     // immediately.
-                    (rollup_config.hardforks.pectra_blob_schedule_time.is_none() ||
+                    (rollup_config
+                        .hardfork_activation_timestamp("pectra_blob_schedule")
+                        .is_none() ||
                         rollup_config.is_pectra_blob_schedule_active(l1_header.timestamp)) =>
                 {
                     BlobParams::prague()
@@ -392,7 +394,7 @@ mod tests {
 
     use alloy_primitives::{address, b256};
     use base_common_chains::Sepolia;
-    use base_common_genesis::HardForkConfig;
+    use base_common_genesis::{HardForkConfig, RuntimeHardForkRegistry};
     use rstest::rstest;
 
     use super::*;
@@ -874,6 +876,62 @@ mod tests {
             u32::from_be_bytes(scalar[28..32].try_into().expect("Failed to parse base fee scalar"));
         assert_eq!(l1_info.blob_base_fee_scalar(), blob_base_fee_scalar);
         assert_eq!(l1_info.base_fee_scalar(), base_fee_scalar);
+    }
+
+    #[test]
+    fn test_try_new_ecotone_honors_runtime_pectra_blob_schedule() {
+        let chain_id = 0;
+        RuntimeHardForkRegistry::clear_chain(chain_id);
+        RuntimeHardForkRegistry::set_activation_timestamp(chain_id, "pectra_blob_schedule", 3);
+
+        let rollup_config = RollupConfig {
+            hardforks: HardForkConfig { ecotone_time: Some(1), ..Default::default() },
+            ..Default::default()
+        };
+        let mut l1_genesis = Sepolia::l1_config();
+        l1_genesis.prague_time = Some(2);
+
+        let system_config = SystemConfig::default();
+        let l1_header = Header {
+            timestamp: 2,
+            excess_blob_gas: Some(0x5080000),
+            blob_gas_used: Some(0x100000),
+            requests_hash: Some(B256::ZERO),
+            ..Default::default()
+        };
+
+        let l1_info = L1BlockInfoTx::try_new(
+            &rollup_config,
+            &l1_genesis,
+            &system_config,
+            0,
+            &l1_header,
+            0xFF,
+        )
+        .unwrap();
+
+        let L1BlockInfoTx::Ecotone(l1_info) = l1_info else {
+            panic!("Wrong fork");
+        };
+        assert_eq!(l1_info.blob_base_fee(), l1_header.blob_fee(BlobParams::cancun()).unwrap_or(1));
+
+        let l1_header = Header { timestamp: 3, ..l1_header };
+        let l1_info = L1BlockInfoTx::try_new(
+            &rollup_config,
+            &l1_genesis,
+            &system_config,
+            0,
+            &l1_header,
+            0xFF,
+        )
+        .unwrap();
+
+        let L1BlockInfoTx::Ecotone(l1_info) = l1_info else {
+            panic!("Wrong fork");
+        };
+        assert_eq!(l1_info.blob_base_fee(), l1_header.blob_fee(BlobParams::prague()).unwrap_or(1));
+
+        RuntimeHardForkRegistry::clear_chain(chain_id);
     }
 
     #[test]
