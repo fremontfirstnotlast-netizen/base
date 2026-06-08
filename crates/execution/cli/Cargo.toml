@@ -49,6 +49,7 @@ base-bundle-extension.workspace = true
 base-proofs-extension.workspace = true
 base-execution-chainspec.workspace = true
 base-execution-consensus.workspace = true
+base-upgrade-signal = { workspace = true, features = ["metrics"] }
 
 # misc
 futures.workspace = true
@@ -57,12 +58,14 @@ clap = { workspace = true, features = ["derive", "env"] }
 eyre.workspace = true
 humantime.workspace = true
 url.workspace = true
-tokio.workspace = true
 backon.workspace = true
 tracing.workspace = true
+jsonrpsee = { workspace = true, features = ["server"] }
 alloy-eips.workspace = true
+alloy-provider.workspace = true
 secp256k1.workspace = true
 tokio-stream.workspace = true
+tokio = { workspace = true, features = ["macros", "time"] }
 
 # reth test-vectors
 proptest = { workspace = true, optional = true }
