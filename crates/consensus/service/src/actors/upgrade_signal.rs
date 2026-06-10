@@ -3,10 +3,10 @@
 use alloy_provider::RootProvider;
 use base_upgrade_signal::{
     AlloyUpgradeSignalReader, DEFAULT_UPGRADE_SIGNAL_POLL_INTERVAL, UpgradeSignalConfig,
-    UpgradeSignalError, UpgradeSignalMonitor, UpgradeSignalStateUpdate,
+    UpgradeSignalError, UpgradeSignalMonitor,
 };
 use tokio_util::sync::CancellationToken;
-use tracing::{info, warn};
+use tracing::info;
 
 use crate::NodeActor;
 
@@ -30,7 +30,8 @@ impl UpgradeSignalMetricsActor {
         l1_provider: RootProvider,
         cancellation: CancellationToken,
     ) -> Self {
-        let reader = AlloyUpgradeSignalReader::new(l1_provider, config.contract_address);
+        let reader = AlloyUpgradeSignalReader::new(l1_provider, config.contract_address)
+            .with_block_tag(config.l1_block_tag);
         let monitor = UpgradeSignalMonitor::new(&config.hardfork_ids);
 
         Self { reader, hardfork_ids: config.hardfork_ids, monitor, cancellation }
@@ -38,29 +39,13 @@ impl UpgradeSignalMetricsActor {
 
     /// Polls L1 upgrade signal state and records metrics without mutating local config.
     pub async fn poll_l1_signal(&mut self) {
-        match self.reader.read_schedule(&self.hardfork_ids).await {
-            Ok(schedule) => {
-                let updates = self.monitor.update_schedule(schedule);
-                let updated_hardforks = updates
-                    .iter()
-                    .filter(|update| matches!(update, UpgradeSignalStateUpdate::Changed))
-                    .count();
-                if updated_hardforks > 0 {
-                    info!(
-                        target: "upgrade_signal",
-                        updated_hardforks,
-                        "observed live L1 upgrade signal update"
-                    );
-                }
-            }
-            Err(error) => {
-                warn!(
-                    target: "upgrade_signal",
-                    error = %error,
-                    hardfork_ids = ?self.hardfork_ids,
-                    "failed to read live L1 upgrade signal metrics"
-                );
-            }
+        let updated_hardforks = self.monitor.poll(&self.reader, &self.hardfork_ids).await;
+        if updated_hardforks > 0 {
+            info!(
+                target: "upgrade_signal",
+                updated_hardforks,
+                "observed live L1 upgrade signal update"
+            );
         }
     }
 }
