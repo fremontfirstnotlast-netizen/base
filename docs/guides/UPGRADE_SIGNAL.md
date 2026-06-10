@@ -43,10 +43,18 @@ The shared CLI arguments are defined in
 | `--upgrade-signal.hardfork-id` | `BASE_NODE_UPGRADE_SIGNAL_HARDFORK_ID` | Optional comma-delimited hardfork IDs to read. Defaults to all timestamp-based Base hardfork IDs. |
 | `--upgrade-signal.apply-hardfork-id` | `BASE_NODE_UPGRADE_SIGNAL_APPLY_HARDFORK_ID` | Optional comma-delimited hardfork IDs that may mutate the local schedule. Defaults to the read hardfork IDs. |
 | `--upgrade-signal.mode` | `BASE_NODE_UPGRADE_SIGNAL_MODE` | `metrics-only`, `startup-apply`, or `runtime-admin`. Defaults to `metrics-only`. |
+| `--upgrade-signal.l1-block-tag` | `BASE_NODE_UPGRADE_SIGNAL_L1_BLOCK_TAG` | L1 block tag the contract is read at: `finalized` (default), `safe`, or `latest`. |
 | `--upgrade-signal.l1-rpc` | `BASE_NODE_UPGRADE_SIGNAL_L1_RPC` | L1 execution RPC URL used by standalone execution nodes. |
 
 Standalone execution nodes require both `--upgrade-signal.contract` and
-`--upgrade-signal.l1-rpc`. Consensus nodes already have `--l1-eth-rpc`, so they reuse that endpoint.
+`--upgrade-signal.l1-rpc` (in every mode, including metrics-only). Consensus nodes already have
+`--l1-eth-rpc`, so they reuse that endpoint.
+
+The contract is read at the **finalized** L1 head by default, so an L1 reorg cannot flap the
+hardfork schedule. Networks without L1 finality (local devnets) should set
+`--upgrade-signal.l1-block-tag latest`. Reads are pinned to a single block hash per poll and retried
+with backoff on transient failures; the live metrics poller tolerates per-fork read errors instead
+of dropping the whole schedule.
 
 The integrated `base rpc` command has a single L1 RPC source of truth. It derives the execution
 upgrade-signal L1 RPC from consensus `--l1-eth-rpc`, then copies the shared upgrade-signal contract
