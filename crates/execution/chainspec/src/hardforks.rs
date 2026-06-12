@@ -3,6 +3,7 @@ use alloc::{boxed::Box, vec};
 use alloy_primitives::U256;
 use base_common_chains::{BaseUpgrade, ChainUpgrades};
 use reth_ethereum_forks::{ChainHardforks, EthereumHardfork, ForkCondition, Hardfork};
+
 /// Extension trait to convert alloy's [`ChainUpgrades`] into reth's [`ChainHardforks`].
 pub trait ChainUpgradesExt {
     /// Expands Base upgrades into a full [`ChainHardforks`] including implied Ethereum entries.
