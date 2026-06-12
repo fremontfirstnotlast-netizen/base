@@ -21,7 +21,7 @@ use base_retry::{
     DEFAULT_UNBOUNDED_INITIAL_DELAY, DEFAULT_UNBOUNDED_MAX_DELAY, MIN_RETRY_DELAY, RetryConfig,
 };
 use thiserror::Error;
-use tokio::time::sleep;
+use tokio::{task::JoinHandle, time::sleep};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
@@ -286,6 +286,23 @@ where
     }
 }
 
+impl<Client> ProofSubmitter<Client>
+where
+    Client: Clone + ProverWorkerProvider + 'static,
+{
+    /// Spawns proof submission as an async Tokio task.
+    pub fn spawn_until_delivered(
+        &self,
+        request: WorkerSubmitProofRequest,
+        cancel: CancellationToken,
+    ) -> JoinHandle<Result<WorkerSubmitProofResponse, ProofSubmitterError>> {
+        let submitter = self.clone();
+        tokio::spawn(async move {
+            submitter.submit_until_delivered_or_cancelled(request, &cancel).await
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -513,5 +530,37 @@ mod tests {
 
         assert!(matches!(result, Err(ProofSubmitterError::Cancelled)));
         assert_eq!(client.submission_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn spawned_submitter_delivers_successfully() {
+        let client = MockWorkerClient::new(Vec::new());
+        let submitter = ProofSubmitter::new(client.clone());
+
+        let handle = submitter.spawn_until_delivered(submit_request(), CancellationToken::new());
+        let response = handle
+            .await
+            .expect("submission task should not panic")
+            .expect("submission should eventually succeed");
+
+        assert_eq!(response.job.status, ProofJobStatus::Succeeded);
+        assert_eq!(client.submission_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn spawned_submitter_stops_when_cancelled_before_submission() {
+        let client = MockWorkerClient::new(Vec::new());
+        let submitter = ProofSubmitter::new(client.clone());
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+
+        let handle = submitter.spawn_until_delivered(submit_request(), cancel);
+        let result = timeout(Duration::from_secs(1), handle)
+            .await
+            .expect("cancelled submission task should finish")
+            .expect("submission task should not panic");
+
+        assert!(matches!(result, Err(ProofSubmitterError::Cancelled)));
+        assert_eq!(client.submission_count(), 0);
     }
 }

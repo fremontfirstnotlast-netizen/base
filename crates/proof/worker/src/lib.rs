@@ -24,3 +24,6 @@ pub use proof_submitter::{
     DEFAULT_PROOF_SUBMITTER_INITIAL_BACKOFF, DEFAULT_PROOF_SUBMITTER_MAX_BACKOFF,
     MIN_PROOF_SUBMITTER_BACKOFF, ProofSubmitter, ProofSubmitterBackoffConfig, ProofSubmitterError,
 };
+
+mod task;
+pub use task::{ProofSubmissionTask, ProofTaskController};
