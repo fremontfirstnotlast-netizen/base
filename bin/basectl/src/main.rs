@@ -17,7 +17,9 @@ async fn main() -> anyhow::Result<()> {
         .install_default()
         .expect("Failed to install default CryptoProvider");
 
-    let cli = cli::Cli::parse();
+    let cli = cli::Cli::try_parse().and_then(cli::Cli::validate).unwrap_or_else(|error| {
+        error.exit();
+    });
 
     let config = &cli.config;
     let conductor_rpc = cli.conductor_rpc.clone();

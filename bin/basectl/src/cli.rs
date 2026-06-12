@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use basectl_cli::ViewId;
-use clap::{ArgAction, Args, Parser, Subcommand};
+use clap::{ArgAction, Args, CommandFactory, Parser, Subcommand, error::ErrorKind};
 use url::Url;
 
 /// Base infrastructure control CLI.
@@ -26,6 +26,25 @@ pub(crate) struct Cli {
     pub(crate) conductor_rpc: Option<Url>,
     #[command(subcommand)]
     pub(crate) command: Option<Commands>,
+}
+
+impl Cli {
+    pub(crate) fn validate(self) -> Result<Self, clap::Error> {
+        if let Some(Commands::Conductor { command }) = &self.command {
+            match command {
+                ConductorCommands::PauseAll(args) | ConductorCommands::UnpauseAll(args)
+                    if args.json && args.yes < 2 =>
+                {
+                    return Err(Self::command().error(
+                        ErrorKind::ArgumentConflict,
+                        "`--json` requires `--yes --yes` for cluster-wide conductor actions",
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Ok(self)
+    }
 }
 
 /// Subcommands for the basectl CLI.
@@ -316,13 +335,15 @@ mod tests {
 
     use super::Cli;
 
+    fn try_parse<const N: usize>(args: [&str; N]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(args).and_then(Cli::validate)
+    }
+
     #[test]
     fn destructive_p2p_json_requires_yes() {
+        assert!(try_parse(["basectl", "p2p", "add-peer", "enr:example", "--json"]).is_err());
         assert!(
-            Cli::try_parse_from(["basectl", "p2p", "add-peer", "enr:example", "--json"]).is_err()
-        );
-        assert!(
-            Cli::try_parse_from([
+            try_parse([
                 "basectl",
                 "p2p",
                 "remove-peer",
@@ -336,9 +357,9 @@ mod tests {
 
     #[test]
     fn conductor_commands_parse() {
-        assert!(Cli::try_parse_from(["basectl", "conductor", "status", "--json"]).is_ok());
+        assert!(try_parse(["basectl", "conductor", "status", "--json"]).is_ok());
         assert!(
-            Cli::try_parse_from([
+            try_parse([
                 "basectl",
                 "conductor",
                 "transfer-leader",
@@ -348,34 +369,24 @@ mod tests {
             ])
             .is_ok()
         );
+        assert!(try_parse(["basectl", "conductor", "pause", "op-conductor-0", "--yes",]).is_ok());
+        assert!(try_parse(["basectl", "conductor", "unpause", "op-conductor-0", "--yes",]).is_ok());
         assert!(
-            Cli::try_parse_from(["basectl", "conductor", "pause", "op-conductor-0", "--yes",])
-                .is_ok()
+            try_parse(["basectl", "conductor", "pause-all", "--yes", "--yes", "--json",]).is_ok()
         );
-        assert!(
-            Cli::try_parse_from(["basectl", "conductor", "unpause", "op-conductor-0", "--yes",])
-                .is_ok()
-        );
-        assert!(
-            Cli::try_parse_from(["basectl", "conductor", "pause-all", "--yes", "--yes", "--json",])
-                .is_ok()
-        );
-        assert!(Cli::try_parse_from(["basectl", "conductor", "unpause-all"]).is_ok());
+        assert!(try_parse(["basectl", "conductor", "unpause-all"]).is_ok());
     }
 
     #[test]
     fn destructive_conductor_json_requires_yes() {
+        assert!(try_parse(["basectl", "conductor", "pause", "op-conductor-0", "--json",]).is_err());
+        assert!(try_parse(["basectl", "conductor", "transfer-leader", "--json"]).is_err());
+        assert!(try_parse(["basectl", "conductor", "pause-all", "--json"]).is_err());
+        assert!(try_parse(["basectl", "conductor", "unpause-all", "--json"]).is_err());
+        assert!(try_parse(["basectl", "conductor", "pause-all", "--yes", "--json"]).is_err());
+        assert!(try_parse(["basectl", "conductor", "unpause-all", "--yes", "--json"]).is_err());
         assert!(
-            Cli::try_parse_from(["basectl", "conductor", "pause", "op-conductor-0", "--json",])
-                .is_err()
-        );
-        assert!(
-            Cli::try_parse_from(["basectl", "conductor", "transfer-leader", "--json"]).is_err()
-        );
-        assert!(Cli::try_parse_from(["basectl", "conductor", "pause-all", "--json"]).is_err());
-        assert!(Cli::try_parse_from(["basectl", "conductor", "unpause-all", "--json"]).is_err());
-        assert!(
-            Cli::try_parse_from(["basectl", "conductor", "pause-all", "--yes", "--json"]).is_ok()
+            try_parse(["basectl", "conductor", "pause-all", "--yes", "--yes", "--json",]).is_ok()
         );
     }
 }
