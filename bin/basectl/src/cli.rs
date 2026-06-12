@@ -285,7 +285,7 @@ pub(crate) struct ConductorClusterActionArgs {
     #[arg(long, action = ArgAction::Count)]
     pub(crate) yes: u8,
     /// Emit a structured JSON action outcome instead of pretty text. Requires `--yes --yes`.
-    #[arg(long, requires = "yes")]
+    #[arg(long)]
     pub(crate) json: bool,
 }
 
@@ -331,12 +331,22 @@ impl MonitorCommands {
 
 #[cfg(test)]
 mod tests {
-    use clap::Parser;
+    use clap::{Parser, error::ErrorKind};
 
     use super::Cli;
 
     fn try_parse<const N: usize>(args: [&str; N]) -> Result<Cli, clap::Error> {
         Cli::try_parse_from(args).and_then(Cli::validate)
+    }
+
+    fn assert_error_contains<const N: usize>(
+        args: [&str; N],
+        kind: ErrorKind,
+        expected_message: &str,
+    ) {
+        let error = try_parse(args).unwrap_err();
+        assert_eq!(error.kind(), kind);
+        assert!(error.to_string().contains(expected_message), "{error}");
     }
 
     #[test]
@@ -381,10 +391,27 @@ mod tests {
     fn destructive_conductor_json_requires_yes() {
         assert!(try_parse(["basectl", "conductor", "pause", "op-conductor-0", "--json",]).is_err());
         assert!(try_parse(["basectl", "conductor", "transfer-leader", "--json"]).is_err());
-        assert!(try_parse(["basectl", "conductor", "pause-all", "--json"]).is_err());
-        assert!(try_parse(["basectl", "conductor", "unpause-all", "--json"]).is_err());
-        assert!(try_parse(["basectl", "conductor", "pause-all", "--yes", "--json"]).is_err());
-        assert!(try_parse(["basectl", "conductor", "unpause-all", "--yes", "--json"]).is_err());
+        let message = "`--json` requires `--yes --yes` for cluster-wide conductor actions";
+        assert_error_contains(
+            ["basectl", "conductor", "pause-all", "--json"],
+            ErrorKind::ArgumentConflict,
+            message,
+        );
+        assert_error_contains(
+            ["basectl", "conductor", "unpause-all", "--json"],
+            ErrorKind::ArgumentConflict,
+            message,
+        );
+        assert_error_contains(
+            ["basectl", "conductor", "pause-all", "--yes", "--json"],
+            ErrorKind::ArgumentConflict,
+            message,
+        );
+        assert_error_contains(
+            ["basectl", "conductor", "unpause-all", "--yes", "--json"],
+            ErrorKind::ArgumentConflict,
+            message,
+        );
         assert!(
             try_parse(["basectl", "conductor", "pause-all", "--yes", "--yes", "--json",]).is_ok()
         );
