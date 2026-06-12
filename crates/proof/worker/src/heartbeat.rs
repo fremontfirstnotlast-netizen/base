@@ -7,7 +7,7 @@ use base_prover_service_protocol::HeartbeatRequest;
 use tokio::time::sleep;
 use tracing::{debug, warn};
 
-use crate::ClaimedProofJobMetadata;
+use crate::{ClaimedProofJobMetadata, ProofSubmitter};
 
 /// Minimum proof-generation heartbeat interval.
 pub const MIN_WORKER_HEARTBEAT_INTERVAL: Duration = Duration::from_millis(1);
@@ -76,10 +76,8 @@ pub struct WorkerHeartbeat;
 
 impl WorkerHeartbeat {
     /// Sends heartbeats until a non-recoverable heartbeat failure occurs.
-    ///
-    /// Retryable errors may already have exhausted the client's per-call retry budget.
     pub async fn until_failure<Client>(
-        client: &Client,
+        submitter: &ProofSubmitter<Client>,
         claim: &ClaimedProofJobMetadata,
         config: WorkerHeartbeatConfig,
     ) -> ProverServiceClientError
@@ -88,17 +86,18 @@ impl WorkerHeartbeat {
     {
         let max_consecutive_failures = config.normalized_max_consecutive_failures();
         let mut consecutive_failures = 0;
-        let heartbeat = HeartbeatRequest {
-            session_id: claim.session_id.clone(),
-            lock_id: claim.lock_id.clone(),
-            worker_id: claim.worker_id.clone(),
-            lock_duration_seconds: config.lock_duration_seconds,
-        };
 
         loop {
             sleep(config.normalized_interval()).await;
 
-            match client.heartbeat(heartbeat.clone()).await {
+            let heartbeat = HeartbeatRequest {
+                session_id: claim.session_id.clone(),
+                lock_id: claim.lock_id.clone(),
+                worker_id: claim.worker_id.clone(),
+                lock_duration_seconds: config.lock_duration_seconds,
+            };
+
+            match submitter.heartbeat(heartbeat).await {
                 Ok(response) => {
                     consecutive_failures = 0;
 
