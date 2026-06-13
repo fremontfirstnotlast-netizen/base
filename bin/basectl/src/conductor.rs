@@ -2,7 +2,7 @@
 
 use std::io::{self, Write};
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow};
 use basectl_cli::{
     ConductorClusterSnapshot, ConductorControl, ConductorFanoutReport, ConductorNodeConfig,
     ConductorNodeFailure, ConductorNodeStatus, ConductorSource, JsonOutput, KeyValueTable,
@@ -30,6 +30,13 @@ impl NodeActionKind {
         match self {
             Self::Pause => ConductorAction::Pause,
             Self::Unpause => ConductorAction::Unpause,
+        }
+    }
+
+    const fn verb(self) -> &'static str {
+        match self {
+            Self::Pause => "Pause",
+            Self::Unpause => "Unpause",
         }
     }
 }
@@ -62,6 +69,13 @@ impl ClusterActionKind {
             Self::UnpauseAll => ConductorAction::UnpauseAll,
         }
     }
+
+    const fn verb(self) -> &'static str {
+        match self {
+            Self::PauseAll => "pause",
+            Self::UnpauseAll => "unpause",
+        }
+    }
 }
 
 /// Runs the `basectl conductor` command group.
@@ -69,7 +83,7 @@ pub(crate) async fn run(
     config: MonitoringConfig,
     conductor_rpc: Option<Url>,
     command: ConductorCommands,
-) -> Result<()> {
+) -> Result<bool> {
     let source = resolve_source(&config, conductor_rpc)?;
     match command {
         ConductorCommands::Status(args) => run_status(config, source, args).await,
@@ -93,7 +107,7 @@ async fn run_status(
     config: MonitoringConfig,
     source: ConductorSource,
     args: ConductorStatusArgs,
-) -> Result<()> {
+) -> Result<bool> {
     let snapshot = ConductorControl::snapshot(source).await?;
     let status = ConductorStatusJson::from_snapshot(&config.name, &snapshot);
     if args.json {
@@ -101,14 +115,14 @@ async fn run_status(
     } else {
         print_status_pretty(&status)?;
     }
-    Ok(())
+    Ok(false)
 }
 
 async fn run_transfer_leader(
     config: MonitoringConfig,
     source: ConductorSource,
     args: ConductorLeaderArgs,
-) -> Result<()> {
+) -> Result<bool> {
     let nodes = current_nodes_for_action(&source).await?;
     if let Some(target) = args.target.as_deref() {
         // Validate before prompting so a typo does not ask for confirmation and only
@@ -126,7 +140,7 @@ async fn run_transfer_leader(
         |target| format!("Transfer conductor leadership to {target} for {}? [y/N] ", config.name),
     );
     if !confirm_or_abort(&prompt, args.yes)? {
-        return Ok(());
+        return Ok(false);
     }
 
     let message = ConductorControl::transfer_leader(&nodes, args.target.as_deref()).await?;
@@ -138,7 +152,8 @@ async fn run_transfer_leader(
             message,
         ),
         args.json,
-    )
+    )?;
+    Ok(false)
 }
 
 async fn run_node_action(
@@ -146,26 +161,18 @@ async fn run_node_action(
     source: ConductorSource,
     args: ConductorNodeActionArgs,
     action: NodeActionKind,
-) -> Result<()> {
+) -> Result<bool> {
     let nodes = current_nodes_for_action(&source).await?;
     let node = find_node(&nodes, &args.node)?;
     let json_action = action.action();
-    let prompt = match action {
-        NodeActionKind::Pause => {
-            format!(
-                "Pause conductor control loop on {} ({})? [y/N] ",
-                node.name, node.conductor_rpc
-            )
-        }
-        NodeActionKind::Unpause => {
-            format!(
-                "Unpause conductor control loop on {} ({})? [y/N] ",
-                node.name, node.conductor_rpc
-            )
-        }
-    };
+    let prompt = format!(
+        "{} conductor control loop on {} ({})? [y/N] ",
+        action.verb(),
+        node.name,
+        node.conductor_rpc
+    );
     if !confirm_or_abort(&prompt, args.yes)? {
-        return Ok(());
+        return Ok(false);
     }
 
     let message = match action {
@@ -175,7 +182,8 @@ async fn run_node_action(
     print_single_action(
         &ConductorActionJson::single(&config.name, json_action, Some(node.name.clone()), message),
         args.json,
-    )
+    )?;
+    Ok(false)
 }
 
 async fn run_cluster_action(
@@ -183,30 +191,20 @@ async fn run_cluster_action(
     source: ConductorSource,
     args: ConductorClusterActionArgs,
     action: ClusterActionKind,
-) -> Result<()> {
-    validate_cluster_json_confirmation(args.json, args.yes)?;
-
+) -> Result<bool> {
     let (nodes, node_scope) = current_nodes_for_cluster_action(&source).await?;
     let names = nodes.iter().map(|node| node.name.as_str()).collect::<Vec<_>>().join(", ");
     let json_action = action.action();
-    let prompt = match action {
-        ClusterActionKind::PauseAll => format!(
-            "Type {} to pause conductor control loop on all {} {} ({}): ",
-            config.name,
-            nodes.len(),
-            node_scope.description(),
-            names
-        ),
-        ClusterActionKind::UnpauseAll => format!(
-            "Type {} to unpause conductor control loop on all {} {} ({}): ",
-            config.name,
-            nodes.len(),
-            node_scope.description(),
-            names
-        ),
-    };
+    let prompt = format!(
+        "Type {} to {} conductor control loop on all {} {} ({}): ",
+        config.name,
+        action.verb(),
+        nodes.len(),
+        node_scope.description(),
+        names
+    );
     if !confirm_typed_or_abort(&prompt, &config.name, args.yes >= 2)? {
-        return Ok(());
+        return Ok(false);
     }
 
     let report = match action {
@@ -217,7 +215,7 @@ async fn run_cluster_action(
         &ConductorFanoutJson::from_report(&config.name, json_action, &report),
         args.json,
     )?;
-    if report.is_success() { Ok(()) } else { bail!(report.summary(json_action.past_tense())) }
+    Ok(fanout_requires_failure_exit(&report))
 }
 
 fn resolve_source(
@@ -235,7 +233,10 @@ fn resolve_source(
 async fn current_nodes_for_action(source: &ConductorSource) -> Result<Vec<ConductorNodeConfig>> {
     match source {
         ConductorSource::Static(nodes) => Ok(nodes.clone()),
-        ConductorSource::Discover { .. } => current_nodes_for_all(source).await,
+        ConductorSource::Discover { .. } => {
+            let membership = ConductorControl::current_membership(source).await?;
+            ConductorControl::nodes_from_membership(source, &membership)
+        }
     }
 }
 
@@ -252,18 +253,27 @@ async fn current_nodes_for_cluster_action(
                     ConductorControl::nodes_from_membership(source, &membership)?,
                     ClusterNodeScope::CurrentRaftMembers,
                 )),
-                Err(_) => Ok((nodes.clone(), ClusterNodeScope::ConfiguredNodes)),
+                Err(error) => {
+                    let mut stderr = io::stderr().lock();
+                    let _ = writeln!(
+                        stderr,
+                        "WARN failed to fetch conductor cluster membership: {error}; falling back to {} configured nodes",
+                        nodes.len()
+                    );
+                    Ok((nodes.clone(), ClusterNodeScope::ConfiguredNodes))
+                }
             }
         }
         ConductorSource::Discover { .. } => {
-            Ok((current_nodes_for_all(source).await?, ClusterNodeScope::CurrentRaftMembers))
+            let membership = ConductorControl::current_membership(source).await?;
+            let nodes = ConductorControl::nodes_from_membership(source, &membership)?;
+            Ok((nodes, ClusterNodeScope::CurrentRaftMembers))
         }
     }
 }
 
-async fn current_nodes_for_all(source: &ConductorSource) -> Result<Vec<ConductorNodeConfig>> {
-    let membership = ConductorControl::current_membership(source).await?;
-    ConductorControl::nodes_from_membership(source, &membership)
+const fn fanout_requires_failure_exit(report: &ConductorFanoutReport) -> bool {
+    !report.is_success()
 }
 
 fn find_node<'a>(nodes: &'a [ConductorNodeConfig], name: &str) -> Result<&'a ConductorNodeConfig> {
@@ -273,13 +283,6 @@ fn find_node<'a>(nodes: &'a [ConductorNodeConfig], name: &str) -> Result<&'a Con
             nodes.iter().map(|node| node.name.as_str()).collect::<Vec<_>>().join(", ")
         )
     })
-}
-
-fn validate_cluster_json_confirmation(json: bool, yes: u8) -> Result<()> {
-    if json && yes < 2 {
-        bail!("`--json` requires `--yes --yes` for cluster-wide conductor actions");
-    }
-    Ok(())
 }
 
 fn print_status_pretty(status: &ConductorStatusJson) -> Result<()> {
@@ -551,11 +554,12 @@ impl ConductorNodeJson {
 
     fn compact_status(&self) -> String {
         format!(
-            "leader={} active={} paused={} stopped={} healthy={} unsafe={} safe={} cl_peers={} el_peers={}",
+            "leader={} conductor_active={} conductor_paused={} conductor_stopped={} sequencer_active={} sequencer_healthy={} unsafe={} safe={} cl_peers={} el_peers={}",
             fmt_bool(self.is_leader),
             fmt_bool(self.conductor_active),
             fmt_bool(self.conductor_paused),
             fmt_bool(self.conductor_stopped),
+            fmt_bool(self.sequencer_active),
             fmt_bool(self.sequencer_healthy),
             fmt_u64(self.unsafe_l2_block),
             fmt_u64(self.safe_l2_block),
@@ -589,8 +593,8 @@ mod tests {
     use url::Url;
 
     use super::{
-        ConductorAction, ConductorActionJson, ConductorFanoutJson, ConductorStatusJson, find_node,
-        validate_cluster_json_confirmation,
+        ConductorAction, ConductorActionJson, ConductorFanoutJson, ConductorNodeJson,
+        ConductorStatusJson, fanout_requires_failure_exit, find_node,
     };
 
     fn node(name: &str) -> ConductorNodeConfig {
@@ -685,6 +689,32 @@ mod tests {
     }
 
     #[test]
+    fn fanout_failure_exit_matches_report_status() {
+        let success = basectl_cli::ConductorFanoutReport {
+            total: 2,
+            successes: vec!["op-conductor-0".to_string(), "op-conductor-1".to_string()],
+            failures: Vec::new(),
+        };
+        let partial_failure = basectl_cli::ConductorFanoutReport {
+            total: 2,
+            successes: vec!["op-conductor-0".to_string()],
+            failures: vec![ConductorNodeFailure {
+                name: "op-conductor-1".to_string(),
+                error: "request timed out".to_string(),
+            }],
+        };
+        let empty = basectl_cli::ConductorFanoutReport {
+            total: 0,
+            successes: Vec::new(),
+            failures: Vec::new(),
+        };
+
+        assert!(!fanout_requires_failure_exit(&success));
+        assert!(fanout_requires_failure_exit(&partial_failure));
+        assert!(fanout_requires_failure_exit(&empty));
+    }
+
+    #[test]
     fn status_json_derives_leader_and_paused_summary() {
         let snapshot = ConductorClusterSnapshot {
             nodes: vec![node("op-conductor-0"), node("op-conductor-1")],
@@ -703,6 +733,23 @@ mod tests {
         assert_eq!(value["leader"], "op-conductor-0");
         assert_eq!(value["paused"], json!({"known": 2, "paused": 1}));
         assert_eq!(value["nodes"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn compact_status_distinguishes_conductor_and_sequencer_activity() {
+        let node = node("op-conductor-0");
+        let mut node_status = status("op-conductor-0", true, true);
+        node_status.conductor_active = Some(false);
+        node_status.conductor_paused = Some(true);
+        node_status.sequencer_active = Some(true);
+
+        let compact =
+            ConductorNodeJson::from_node_status(&node, Some(&node_status)).compact_status();
+
+        assert!(compact.contains("conductor_active=false"));
+        assert!(compact.contains("conductor_paused=true"));
+        assert!(compact.contains("sequencer_active=true"));
+        assert!(compact.contains("sequencer_healthy=true"));
     }
 
     #[test]
@@ -731,11 +778,4 @@ mod tests {
         assert!(err.to_string().contains("op-conductor-0"));
     }
 
-    #[test]
-    fn cluster_json_requires_double_yes() {
-        assert!(validate_cluster_json_confirmation(false, 0).is_ok());
-        assert!(validate_cluster_json_confirmation(false, 1).is_ok());
-        assert!(validate_cluster_json_confirmation(true, 1).is_err());
-        assert!(validate_cluster_json_confirmation(true, 2).is_ok());
-    }
 }
